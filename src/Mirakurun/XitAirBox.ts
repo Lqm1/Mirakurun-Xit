@@ -41,10 +41,11 @@ const CLIENT_INFO = Buffer.concat([
     Buffer.alloc(24)
 ]);
 
+// without the prefix, the device omits the services of shared events depending on its EPG
 const OBJECT_IDS: { [type in apid.ChannelType]?: string } = {
-    GR: "10",
-    BS: "11",
-    CS: "12"
+    GR: "SHOWSHAREDEVENT/10",
+    BS: "SHOWSHAREDEVENT/11",
+    CS: "SHOWSHAREDEVENT/12"
 };
 
 const PACKET_SIZE = 188;

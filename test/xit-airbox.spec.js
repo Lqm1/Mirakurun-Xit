@@ -3,7 +3,7 @@ const assert = require("assert");
 const crypto = require("crypto");
 const { TsCrc32 } = require("@chinachu/aribts");
 
-const { ATD1Decoder, decodeEPG } = require("../lib/Mirakurun/XitAirBox");
+const { default: XitAirBox, ATD1Decoder, decodeEPG } = require("../lib/Mirakurun/XitAirBox");
 
 const hex = str => Buffer.from(str.replace(/\s+/g, ""), "hex");
 
@@ -123,6 +123,59 @@ describe("[xit-airbox.spec] XitAirBox.ts: ATD1Decoder", () => {
         }
         assert.deepStrictEqual(streams.slice(0, 4), [[0x1B, 0x0002], [0x0F, 0x0003], [0x06, 0x0116], [0x0D, 0x0511]]);
         assert.strictEqual(section.readUInt16BE(8) & 0x1FFF, 0x0100);
+    });
+});
+
+describe("[xit-airbox.spec] XitAirBox.ts: getServices()", () => {
+    function createItem(serviceId, name, channelNr, frequency) {
+        return `<item id="10${serviceId}" restricted="1" parentID="10">` +
+            `<upnp:channelName>${name}</upnp:channelName><upnp:channelNr>${channelNr}</upnp:channelNr>` +
+            `<at:networkID>0x7E77</at:networkID><at:transportStreamID>0x7E77</at:transportStreamID>` +
+            `<at:serviceID>0x${serviceId}</at:serviceID><at:serviceType>0x0001</at:serviceType>` +
+            `<res protocolInfo="http-get:*:video/X-atd1:*">http://192.0.2.1:50125/live.TB.${frequency}.7e77.${serviceId}.at1</res>` +
+            `<at:frequency>${frequency}</at:frequency></item>`;
+    }
+
+    // `10` omits some services of shared events, and which ones changes over time
+    const primary = createItem("6038", "ｔｖｋ１", "030311", 497);
+    const shared = createItem("6039", "ｔｖｋ２", "000321", 497);
+    const other = createItem("0410", "日テレ１", "040411", 545);
+    const containers = {
+        "10": [primary, other],
+        "SHOWSHAREDEVENT/10": [primary, shared, other]
+    };
+
+    function createAirBox(pageSize) {
+        const airBox = new XitAirBox("192.0.2.1");
+        airBox._soap = async (service, action, args) => {
+            assert.strictEqual(`${service}#${action}`, "ContentDirectory#Browse");
+            const items = containers[args.ObjectID] || [];
+            const page = items.slice(args.StartingIndex, args.StartingIndex + pageSize);
+            return {
+                Result: `<DIDL-Lite xmlns:upnp="upnp" xmlns:at="at">${page.join("")}</DIDL-Lite>`,
+                NumberReturned: String(page.length),
+                TotalMatches: String(items.length)
+            };
+        };
+        return airBox;
+    }
+
+    it("returns all services of the channel including the services of shared events", async () => {
+        for (const pageSize of [16, 1]) {
+            const services = await createAirBox(pageSize).getServices("GR", "17");
+
+            assert.deepStrictEqual(
+                services.map(({ networkId, serviceId, name, remoteControlKeyId }) => ({ networkId, serviceId, name, remoteControlKeyId })),
+                [
+                    { networkId: 0x7E77, serviceId: 0x6038, name: "ｔｖｋ１", remoteControlKeyId: 3 },
+                    { networkId: 0x7E77, serviceId: 0x6039, name: "ｔｖｋ２", remoteControlKeyId: 3 }
+                ]
+            );
+        }
+    });
+
+    it("returns nothing if the device has no channels", async () => {
+        assert.deepStrictEqual(await createAirBox(16).getServices("BS", "BS15_0"), []);
     });
 });
 
