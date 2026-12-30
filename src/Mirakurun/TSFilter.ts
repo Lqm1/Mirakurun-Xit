@@ -242,6 +242,7 @@ export default class TSFilter extends EventEmitter {
         this._parser.on("nit", this._onNIT.bind(this));
         this._parser.on("sdt", this._onSDT.bind(this));
         this._parser.on("eit", this._onEIT.bind(this));
+        this._parser.on("sit", this._onSIT.bind(this));
         this._parser.on("tot", this._onTOT.bind(this));
 
         this.once("end", this._close.bind(this));
@@ -440,6 +441,7 @@ export default class TSFilter extends EventEmitter {
                 (this._parseEIT && (this._epg !== undefined || status.epg[this._targetNetworkId] !== true))
             )) ||
             pid === 0x14 ||
+            (pid === 0x1F && this._provideEventId !== null) ||
             this._parsePids.has(pid)
         ) {
             parsingBuffers.push(source.subarray(offset, offset + PACKET_SIZE));
@@ -770,35 +772,8 @@ export default class TSFilter extends EventEmitter {
 
     private _onEIT(pid: number, data: any): void {
         // detect current event
-        if (
-            this._pmtPid !== -1 &&
-            data.events.length !== 0 &&
-            this._provideEventId !== null && data.table_id === 0x4E && data.section_number === 0 &&
-            this._provideServiceId === data.service_id
-        ) {
-            if (data.events[0].event_id === this._provideEventId) {
-                this._provideEventLastDetectedAt = Date.now();
-
-                if (this._ready === false) {
-                    this._ready = true;
-
-                    log.info("TSFilter#_onEIT: now ready for eventId=%d in %dms", this._provideEventId, Date.now() - this._createdAt);
-                }
-            } else {
-                if (this._ready) {
-                    log.info("TSFilter#_onEIT: closing because eventId=%d has ended...", this._provideEventId);
-
-                    const eventId = this._provideEventId;
-                    this._provideEventId = null;
-                    setTimeout(() => {
-                        // 番組の終了までに出力すると決まっていたパケットは、保留していても書き出す
-                        this.flush();
-                        this._ready = false;
-                        this._provideEventId = eventId;
-                        this._close();
-                    }, this._eventEndTimeout);
-                }
-            }
+        if (data.events.length !== 0 && data.table_id === 0x4E && data.section_number === 0) {
+            this._onPresentEvent(data.service_id, data.events[0].event_id);
         }
 
         // write EPG stream and store result
@@ -821,6 +796,46 @@ export default class TSFilter extends EventEmitter {
                     this._updateEpgState(data);
                 }
             }
+        }
+    }
+
+    /** EIT のない partial TS (Xit AirBox) では、SIT で現在の番組を検出する */
+    private _onSIT(pid: number, data: any): void {
+        for (const service of data.services) {
+            for (const descriptor of service.service) {
+                // original_network_id[2] || transport_stream_id[2] || event_id[2] || ...
+                if (descriptor.descriptor_tag === 0x85 && descriptor.descriptor_length >= 6) {
+                    this._onPresentEvent(service.service_id, descriptor._raw.readUInt16BE(6));
+                }
+            }
+        }
+    }
+
+    private _onPresentEvent(serviceId: number, presentEventId: number): void {
+        if (this._pmtPid === -1 || this._provideEventId === null || this._provideServiceId !== serviceId) {
+            return;
+        }
+
+        if (presentEventId === this._provideEventId) {
+            this._provideEventLastDetectedAt = Date.now();
+
+            if (this._ready === false) {
+                this._ready = true;
+
+                log.info("TSFilter#_onPresentEvent: now ready for eventId=%d in %dms", this._provideEventId, Date.now() - this._createdAt);
+            }
+        } else if (this._ready) {
+            log.info("TSFilter#_onPresentEvent: closing because eventId=%d has ended...", this._provideEventId);
+
+            const eventId = this._provideEventId;
+            this._provideEventId = null;
+            setTimeout(() => {
+                // 番組の終了までに出力すると決まっていたパケットは、保留していても書き出す
+                this.flush();
+                this._ready = false;
+                this._provideEventId = eventId;
+                this._close();
+            }, this._eventEndTimeout);
         }
     }
 

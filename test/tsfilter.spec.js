@@ -52,6 +52,13 @@ const patPacket = n => sectionPacket(0, n, [0x00, 0xB0, 17, 0x7F, 0xE1, 0xC1, 0,
 const pmt1024Packet = n => sectionPacket(0x1F0, n, [0x02, 0xB0, 23, 0x04, 0x00, 0xC1, 0, 0, 0xE1, 0x00, 0xF0, 0x00, 0x02, 0xE1, 0x00, 0xF0, 0x00, 0x0F, 0xE1, 0x10, 0xF0, 0x00]);
 const pmt1025Packet = n => sectionPacket(0x1F1, n, [0x02, 0xB0, 18, 0x04, 0x01, 0xC1, 0, 0, 0xE2, 0x00, 0xF0, 0x00, 0x02, 0xE2, 0x00, 0xF0, 0x00]);
 
+// SIT (PID=0x1F) of partial TS. the descriptor 0x85 has original_network_id, transport_stream_id, event_id and unknown 1 byte
+const sitPacket = (n, serviceId, eventId) => sectionPacket(0x1F, n, [
+  0x7F, 0xF0, 24, 0xFF, 0xFF, 0xC1, 0, 0, 0xF0, 0x00,
+  serviceId >> 8, serviceId & 0xFF, 0x80, 9,
+  0x85, 7, 0x7F, 0xE1, 0x7F, 0xE1, eventId >> 8, eventId & 0xFF, 0xFF
+]);
+
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 function collector(highWaterMark) {
@@ -327,6 +334,41 @@ describe("[tsfilter.spec] TSFilter.ts: write()", () => {
 
     assert.strictEqual(filter.closed, true);
     assert.ok(output.result().equals(p));
+  });
+
+  it("detects the start and end of the event by SIT if the stream has no EIT", async () => {
+    const output = collector(1024 * 1024);
+    const filter = new TSFilter({ output, serviceId: 1024, eventId: 2 });
+    filter._eventEndTimeout = 10;
+    const write = async (...packets) => {
+      filter.write(Buffer.concat(packets));
+      await tick();
+    };
+
+    await write(patPacket(0));
+    await write(pmt1024Packet(0));
+
+    // 前の番組、他のサービス、壊れた SIT では開始しない
+    const broken = sitPacket(2, 1024, 2);
+    broken[20] ^= 0xFF;
+    await write(sitPacket(0, 1024, 1), sitPacket(1, 1025, 2), broken);
+    assert.strictEqual(filter._ready, false);
+
+    // 有効なセクションの後ろに古いデータが残っている場合がある
+    const residual = sitPacket(3, 1024, 2);
+    residual.set([0x04, 0x00, 0x80, 0x09, 0x85, 0x07], 5 + 27);
+    await write(residual);
+    assert.strictEqual(filter._ready, true);
+    await write(sitPacket(4, 1024, 2), packet(0x100, 0));
+    assert.ok(output.result().subarray(-188).equals(packet(0x100, 0)));
+
+    // 次の番組の SIT を受け取ると、eventEndTimeout の後に閉じる
+    await write(sitPacket(5, 1025, 3));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.strictEqual(filter.closed, false);
+    await write(sitPacket(6, 1024, 3));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.strictEqual(filter.closed, true);
   });
 
   it("parses EIT only in the filter that writes EPG for the network", async () => {
