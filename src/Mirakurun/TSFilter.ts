@@ -801,12 +801,21 @@ export default class TSFilter extends EventEmitter {
 
     /** EIT のない partial TS (Xit AirBox) では、SIT で現在の番組を検出する */
     private _onSIT(pid: number, data: any): void {
-        for (const service of data.services) {
-            for (const descriptor of service.service) {
-                // original_network_id[2] || transport_stream_id[2] || event_id[2] || ...
-                if (descriptor.descriptor_tag === 0x85 && descriptor.descriptor_length >= 6) {
-                    this._onPresentEvent(service.service_id, descriptor._raw.readUInt16BE(6));
+        for (const service of data.services || []) {
+            for (const descriptor of service.service || []) {
+                if (descriptor.descriptor_tag !== 0x85 || descriptor.descriptor_length < 6) {
+                    continue;
                 }
+                // original_network_id[2] || transport_stream_id[2] || event_id[2] || ...
+                const originalNetworkId = descriptor._raw.readUInt16BE(2);
+                const transportStreamId = descriptor._raw.readUInt16BE(4);
+                if (
+                    (this._targetNetworkId !== null && originalNetworkId !== this._targetNetworkId) ||
+                    (this._tsid !== -1 && transportStreamId !== this._tsid)
+                ) {
+                    continue;
+                }
+                this._onPresentEvent(service.service_id, descriptor._raw.readUInt16BE(6));
             }
         }
     }

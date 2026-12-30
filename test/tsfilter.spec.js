@@ -53,10 +53,10 @@ const pmt1024Packet = n => sectionPacket(0x1F0, n, [0x02, 0xB0, 23, 0x04, 0x00, 
 const pmt1025Packet = n => sectionPacket(0x1F1, n, [0x02, 0xB0, 18, 0x04, 0x01, 0xC1, 0, 0, 0xE2, 0x00, 0xF0, 0x00, 0x02, 0xE2, 0x00, 0xF0, 0x00]);
 
 // SIT (PID=0x1F) of partial TS. the descriptor 0x85 has original_network_id, transport_stream_id, event_id and unknown 1 byte
-const sitPacket = (n, serviceId, eventId) => sectionPacket(0x1F, n, [
+const sitPacket = (n, serviceId, eventId, networkId = 0x7FE1, transportStreamId = 0x7FE1) => sectionPacket(0x1F, n, [
   0x7F, 0xF0, 24, 0xFF, 0xFF, 0xC1, 0, 0, 0xF0, 0x00,
   serviceId >> 8, serviceId & 0xFF, 0x80, 9,
-  0x85, 7, 0x7F, 0xE1, 0x7F, 0xE1, eventId >> 8, eventId & 0xFF, 0xFF
+  0x85, 7, networkId >> 8, networkId & 0xFF, transportStreamId >> 8, transportStreamId & 0xFF, eventId >> 8, eventId & 0xFF, 0xFF
 ]);
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -348,10 +348,17 @@ describe("[tsfilter.spec] TSFilter.ts: write()", () => {
     await write(patPacket(0));
     await write(pmt1024Packet(0));
 
-    // 前の番組、他のサービス、壊れた SIT では開始しない
+    // 前の番組、他のサービス、壊れた SIT、別ネットワーク/TS では開始しない
+    filter._targetNetworkId = 0x7FE1;
     const broken = sitPacket(2, 1024, 2);
     broken[20] ^= 0xFF;
-    await write(sitPacket(0, 1024, 1), sitPacket(1, 1025, 2), broken);
+    await write(
+      sitPacket(0, 1024, 1),
+      sitPacket(0, 1025, 2),
+      sitPacket(0, 1024, 2, 0x7FE0, 0x7FE1),
+      sitPacket(0, 1024, 2, 0x7FE1, 0x7FE0),
+      broken
+    );
     assert.strictEqual(filter._ready, false);
 
     // 有効なセクションの後ろに古いデータが残っている場合がある
